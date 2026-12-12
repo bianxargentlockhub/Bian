@@ -21,6 +21,21 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
+      # Build gagal 1 detik biasanya karena folder project salah (mis. ikut ter-upload sebagai subfolder).
+      # Langkah ini mencari settings.gradle.kts otomatis dan berhenti dengan pesan jelas bila tidak ada.
+      - name: Cari folder project
+        run: |
+          echo "Isi root repo:"; ls -la
+          F=$(find . -maxdepth 3 -name settings.gradle.kts -not -path "*/node_modules/*" | head -n1)
+          if [ -z "$F" ]; then
+            echo "::error::settings.gradle.kts tidak ditemukan. Upload ISI folder HexonToolsPro ke root repo (app/, build.gradle.kts, settings.gradle.kts, dst)."
+            exit 1
+          fi
+          D=$(dirname "$F")
+          echo "Folder project: $D"
+          echo "PROJECT_DIR=$D" >> "$GITHUB_ENV"
+          test -d "$D/app" || { echo "::error::Folder app/ tidak ada di $D"; exit 1; }
+
       - name: JDK 17
         uses: actions/setup-java@v4
         with:
@@ -31,7 +46,6 @@ jobs:
       - name: Pasang platform, build-tools, CMake, NDK
         run: |
           SDKM="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
-          ls "$ANDROID_HOME/cmdline-tools" || true
           yes | "$SDKM" --licenses > /dev/null || true
           "$SDKM" "platforms;android-34" "build-tools;34.0.0" "cmake;3.22.1" "ndk;26.1.10909125"
 
@@ -41,12 +55,24 @@ jobs:
           gradle-version: 8.7
 
       - name: Build APK release (R8, tidak debuggable)
-        run: gradle :app:assembleRelease --no-daemon --stacktrace
+        working-directory: ${{ env.PROJECT_DIR }}
+        shell: bash
+        run: |
+          set -o pipefail
+          gradle :app:assembleRelease --no-daemon --console=plain --stacktrace 2>&1 | tee "$GITHUB_WORKSPACE/build.log"
+
+      # Menampilkan penyebab error di satu tempat (bukan di tumpukan stack trace yang panjang).
+      - name: Ringkasan error
+        if: failure()
+        run: |
+          echo "=============== PENYEBAB ERROR ==============="
+          grep -n -E "^e: |^\* What went wrong|^> |error:|Could not|not found|FAILED" build.log | head -n 40 || true
+          echo "=============================================="
 
       - name: Ganti nama APK
         run: |
           mkdir -p out
-          cp app/build/outputs/apk/release/*.apk "out/HexonToolsPro-v${{ github.run_number }}.apk"
+          cp "$PROJECT_DIR"/app/build/outputs/apk/release/*.apk "out/HexonToolsPro-v${{ github.run_number }}.apk"
           ls -lh out
 
       - name: Upload APK (artifact)
@@ -62,8 +88,8 @@ jobs:
         with:
           name: build-reports
           path: |
-            app/build/reports
-            app/build/outputs/logs
+            build.log
+            **/app/build/reports
           if-no-files-found: ignore
 
       - name: Lampirkan ke GitHub Release (tag v*)

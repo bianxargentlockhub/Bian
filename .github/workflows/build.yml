@@ -1,0 +1,73 @@
+name: Build APK (HEXON Tools Pro)
+
+on:
+  push:
+    branches: [ main, master ]
+    tags: [ 'v*' ]
+  workflow_dispatch:
+
+permissions:
+  contents: write        # hanya dipakai untuk melampirkan APK ke Release saat push tag v*
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - name: Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Pasang platform, build-tools, CMake, NDK
+        run: |
+          yes | sdkmanager --licenses > /dev/null || true
+          sdkmanager "platforms;android-34" "build-tools;34.0.0" "cmake;3.22.1" "ndk;26.1.10909125"
+
+      - name: Gradle 8.7
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: 8.7
+
+      - name: Build APK release (R8, tidak debuggable)
+        run: gradle :app:assembleRelease --no-daemon --stacktrace
+
+      - name: Ganti nama APK
+        run: |
+          mkdir -p out
+          cp app/build/outputs/apk/release/*.apk "out/HexonToolsPro-v${{ github.run_number }}.apk"
+          ls -lh out
+
+      - name: Upload APK (artifact)
+        uses: actions/upload-artifact@v4
+        with:
+          name: HexonToolsPro-release
+          path: out/*.apk
+          if-no-files-found: error
+
+      - name: Upload laporan build bila gagal
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-reports
+          path: |
+            app/build/reports
+            app/build/outputs/logs
+          if-no-files-found: ignore
+
+      - name: Lampirkan ke GitHub Release (tag v*)
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: out/*.apk
